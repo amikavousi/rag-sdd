@@ -11,55 +11,60 @@ last_updated: 2026-12-26
 # Banking Regulatory Compliance Assistant
 
 ## 1. Overview & Scope
-A modular, configuration-driven regulatory compliance system for bank branch officers and operational support staff. It ingests heterogeneous banking regulations—Central Bank circulars, amendments, internal bank directives, fee schedules, cheque rules, and AML policies—and serves deterministic, citation-grounded answers via a standalone Python engine and REST API.
+A modular, configuration-driven regulatory compliance system for bank branch officers and support staff. It ingests large, heterogeneous collections of banking regulations—central bank circulars, partial amendments, internal institutional directives, tabular schedules, and compliance policies—and serves deterministic, citation-grounded answers via a standalone Python engine and REST API.
 
 - **In-Scope:**
-  - Single-turn Persian regulatory Q&A over `.docx` (text + tables), `.csv`, and `.txt` (with footnotes and Arabic/Persian script variants).
-  - Deterministic conflict resolution across document dates and authority levels, plus mandatory compliance warnings.
+  - Single-turn Persian regulatory Q&A over arbitrary `.docx` (text + tables), `.csv`, and `.txt` corpora (including footnotes and Arabic/Persian script variations).
+  - General temporal and normative conflict resolution across document effective dates and authority tiers, plus mandatory compliance overlays.
   - Pre-generation relevance thresholding, closed-schema JSON output, and explicit refusal (`unanswerable`) for out-of-corpus queries.
-- **Out-of-Scope:**
-  - Core-banking integration, live customer credit/cheque lookups, or transaction execution.
-  - Frontend UI, authentication/session management, multi-turn chat memory, or scanned-image OCR.
+- **Out-of-Scope & Intentional `v1.0` PoC Trade-offs:**
+  - **On-Premise Local Model Deployment (Hardware Constraint):** `v1.0` intentionally uses the `Gemini` API and external Python libraries due to local developer machine limits (no dedicated GPU); we explicitly recognize that **bank production permits self-hosted local models only** (`vLLM` / local `BGE-M3`, represented via interface `TODO` stubs).
+  - **Custom Domain Chunker (Dataset Scale Constraint):** Due to the lack of a large-scale heterogeneous dataset to benchmark custom legal heuristics without overfitting, `v1.0` intentionally uses standard `langchain-text-splitters` (`RecursiveCharacterTextSplitter`) rather than a custom-built chunker.
+  - **Universal File Preprocessing & OCR:** Parsing scanned/native PDFs, images (`OCR`), `.xlsx`/`.doc` formats, and irregular layout reconstruction beyond `.docx`, `.csv`, and `.txt`.
+  - **Live Document Lifecycle & Incremental Context Sync:** File upload/persistence storage, hot-reload file watchers, incremental chunk upsert/deletion, and live context updates without full batch re-indexing.
+  - **Frontend UI / UX:** End-user web/mobile chat interface, document highlight viewer, and admin management dashboard.
+  - **Authentication, RBAC & Audit Trails:** User login/SSO, role-based access control over confidential directives, rate limiting, and compliance audit logging.
+  - **Multi-Turn Memory & Core-Banking Integration:** Conversational session history, real-time customer credit/cheque/account inquiries, and transaction execution.
 
 ---
 
 ## 2. Domain Rules & Behavioral Guardrails
 
-### 2.1 Regulatory Precedence Order
-Conflicting rules across documents resolve strictly in this priority order:
-1. **Mandatory AML Overlay:** AML obligations (`۰۳/۱۸۹۰۴۵`: purpose logging >200M, deal proof >500M, cash proof >15M) apply unconditionally on top of all transfer caps.
-2. **Stricter Internal Bank Policy:** Internal directives (`د-۴۰۵/۸۸`, *Sepehr Novin Bank*) override general Central Bank ceilings whenever imposing a stricter cap or temporary restriction.
-3. **Temporal Partial Supersession:** Newer amendments (`۰۵/۲۱۸۴۵۰`, 1405) supersede only explicitly modified clauses of base circulars (`۰۳/۱۴۲۸۹۰`, 1403); unmodified base clauses remain active.
-4. **Formal over Informal Authority:** Numbered official circulars and fee schedules always override informal support notes (`FAQ 1404`).
+### 2.1 General Regulatory Precedence Hierarchy
+When multiple retrieved documents address the same topic, conflicts resolve strictly via these corpus-wide principles:
+1. **Mandatory Compliance & AML Overlay:** Statutory compliance and Anti-Money Laundering obligations (e.g., transaction purpose logging or source-of-funds documentation thresholds) apply unconditionally on top of all operational payment caps.
+2. **Stricter Institutional Policy:** Internal bank directives imposing stricter risk caps or temporary technical restrictions override broader central-bank ceilings (provided they never exceed central-bank maximums).
+3. **Temporal Partial Supersession:** Newer amendments supersede older base circulars *only* on explicitly modified clauses; unmodified clauses of the base circular remain active.
+4. **Formal over Informal Authority:** Official numbered circulars, directives, and schedules always supersede informal support notes or FAQs.
 
 ### 2.2 Behavioral Guardrails
-- **ALWAYS** derive every figure and rule strictly from retrieved corpus chunks and cite exact `doc_id` + `section`.
-- **ALWAYS** apply qualifying provisos (*tabsareh*) and footnotes bound to tables or articles before stating eligibility.
-- **CLARIFY / WARN** separate answers by customer tier/channel (or return `needs_clarification` if ambiguous) and attach AML overlays in `policy_notes`.
-- **NEVER** guess, extrapolate silent rules, use pre-trained general knowledge, or transmit internal directives (`د-*`) to external endpoints when `APP_ENV=on_premise`.
+- **ALWAYS** derive every figure, condition, and rule strictly from retrieved corpus chunks and cite exact `doc_id` + `section`.
+- **ALWAYS** evaluate qualifying provisos (*tabsareh*), exception columns, and footnotes linked to articles or tables before stating eligibility.
+- **CLARIFY / WARN** distinguish outcomes by customer tier/channel (or return `needs_clarification` if ambiguous) and surface applicable compliance overlays in `policy_notes`.
+- **NEVER** hardcode document-specific rules, fabricate figures, extrapolate silent legal cases, or transmit confidential internal documents to external endpoints when `APP_ENV=on_premise`.
 
 ---
 
 ## 3. Core Use Cases
 
-- **`UC-01` (Amended vs. Base Caps):** **GIVEN** Base `۰۳/۱۴۲۸۹۰` (1403), Amendment `۰۵/۲۱۸۴۵۰` (1405), and `FAQ` (1404), **WHEN** queried on non-branch `Paya`/`Pol` vs. `Card-to-Card` caps, **THEN** return 1405 caps for `Paya` (200M) and `Pol` (50M, max 5/day) citing `۰۵/۲۱۸۴۵۰`, ignore stale 1404 FAQ figures, and return unamended 1403 `Card-to-Card` caps (10M bank / 5M PSP) citing `۰۳/۱۴۲۸۹۰`.
-- **`UC-02` (Internal Bank Caps & AML):** **GIVEN** Central Bank 1B intra-bank and 500M non-branch `Satna` caps, **WHEN** queried for *Sepehr Novin Bank* intra-bank caps or a 350M non-branch `Satna` without a hardware token, **THEN** enforce `د-۴۰۵/۸۸` (intra-bank: 300M regular / 800M VIP with token; `Satna` >200M restricted to hardware tokens through Dey 1405) and attach AML purpose-logging warning >200M (`۰۳/۱۸۹۰۴۵`).
-- **`UC-03` (Tables, Provisos & Footnotes):** **GIVEN** Micro-loan table Art. 4 + Art. 9 Note 2 (`۰۴/۰۹۱۲۳۴`) and Sayad cheque rules + EOF footnotes `[1]–[3]` (`04/112098`), **WHEN** queried on a Grade-A applicant with an uncleared bounced cheque, subsidy-account freezing, or 3-year clearance, **THEN** enforce disqualifying rules (0 loan eligibility; livelihood subsidy accounts exempt per Footnote 2; 3-year clearance requires no active lawsuit per Footnote 3).
-- **`UC-04` (Fee Formulas & Exceptions):** **GIVEN** 1405 Fee Schedule (`FEE-01..09`) and VIP rules (`د-۴۰۵/۸۸`), **WHEN** queried on damaged-card replacement or transfer fees, **THEN** apply exact formula, min/max bounds, and exception clauses (0 fee for wear-and-tear card replacement upon returning old card under `FEE-07`).
-- **`UC-05` (Out-of-Domain Refusal):** **GIVEN** a query outside the corpus (e.g., FX deposit rates or housing mortgages), **WHEN** queried, **THEN** filter via relevance threshold or refuse deterministically (`status = "unanswerable"`, `citations = []`).
-- **`UC-06` (Underspecified Context):** **GIVEN** a query whose answer varies by missing parameters, **WHEN** queried, **THEN** explicitly enumerate valid tiers or return `status = "needs_clarification"`, ensuring every `answered` response carries `>= 1` verified citation.
+- **`UC-01` (Partial Amendment Resolution):** **GIVEN** an older base regulation, a newer partial amendment, and an outdated informal FAQ on the same service, **WHEN** a user queries current rules, **THEN** apply the amendment for modified clauses, retain the base regulation for unmodified clauses, and disregard stale FAQ statements.
+- **`UC-02` (Institutional Override & Compliance Overlay):** **GIVEN** a general central-bank ceiling alongside a stricter internal bank directive and an independent compliance/AML rule, **WHEN** queried on transaction eligibility, **THEN** enforce the stricter internal bound and attach mandatory compliance requirements in `policy_notes`.
+- **`UC-03` (Cross-Referenced Provisos & Footnotes):** **GIVEN** an article or eligibility table qualified by an intra-document proviso (*tabsareh*) or end-of-document footnote, **WHEN** a query triggers the qualifying condition, **THEN** resolve and apply the proviso/footnote constraint rather than returning the unqualified table row alone.
+- **`UC-04` (Tabular Formula & Exception Lookup):** **GIVEN** structured schedule tables containing calculation formulas, min/max bounds, and exception notes, **WHEN** queried on a specific case or amount, **THEN** compute/apply both the bounded formula and any matching exception clause.
+- **`UC-05` (Out-of-Domain Refusal):** **GIVEN** a query whose topic is absent from the indexed corpus, **WHEN** submitted, **THEN** filter via relevance threshold or refuse deterministically (`status = "unanswerable"`, `citations = []`).
+- **`UC-06` (Underspecified Context):** **GIVEN** a query whose regulatory outcome depends on unstated parameters (e.g., customer tier or channel), **WHEN** submitted, **THEN** enumerate valid tiers explicitly or return `status = "needs_clarification"`, ensuring every `answered` claim carries `>= 1` verified citation.
 
 ---
 
 ## 4. Architecture, Tech Stack & Code Standards
 
 ### 4.1 Runtime Stack & Engineering Best Practices
-- **Core Stack:** `Python 3.12+` (strict type annotations), `FastAPI` + `Pydantic v2` (`API` & contracts), `NumPy` (`Vectorize` cosine store), `python-docx` / standard `csv` (`Ingestion`), `httpx` / `google-genai` (`Models`).
+- **Core Stack:** `Python 3.12+` (strict type annotations), `FastAPI` + `Pydantic v2` (`API` & contracts), `langchain-text-splitters` (`Chunking`), `NumPy` (`Vectorize` store), `python-docx` / standard `csv` (`Ingestion`), `google-genai` / `httpx` (`Models`).
 - **Clean Code & Design Principles:**
-  - **SRP (Single Responsibility):** Every module, class, and function covers **one single domain operation** (no multi-purpose god-functions mixing parsing, normalization, and indexing).
-  - **DRY (Don't Repeat Yourself):** Shared schemas, text canonicalization, and config loaders exist once at their owning boundary.
-  - **KISS & YAGNI:** Zero speculative feature flags, unused mode switches, or dead abstractions. Unimplemented enterprise adapters (e.g., air-gapped `vLLM` or `.pdf` parser) are explicitly marked with architectural `TODO` stubs to keep the PoC lean and maintainable over years.
-  - **Unidirectional Dependencies & Scoped Configs:** Imports flow strictly `api -> rag -> models`. A single root `.env` hydrates colocated `config.py` files inside each module.
+  - **Corpus-Agnostic Generalization:** Zero document-specific IDs, filenames, or hardcoded legal exceptions anywhere in source code or prompts; all parsing, metadata extraction, cross-referencing, and ranking operate via general rules scalable to large corpora.
+  - **SRP (Single Responsibility):** Every module, class, and function performs **one single domain operation** (no multi-purpose god-functions).
+  - **DRY, KISS & YAGNI:** Shared logic lives once at its owning boundary; zero unused mode flags or speculative bloat. Unimplemented enterprise adapters carry explicit `TODO` stubs for long-term maintainability.
+  - **Unidirectional Dependencies & Scoped Configs:** Imports flow strictly `api -> rag -> models`. A single root `.env` hydrates colocated `config.py` files per module.
 
 ### 4.2 Feature-Based Directory Structure
 
@@ -77,15 +82,15 @@ rag/
 │   │   └── local_stub.py            # Interface-compliant On-Premise adapter (TODO stub for vLLM/Ollama)
 │   ├── rag/                         # Core RAG domain engine (config.py, schemas.py)
 │   │   ├── ingestion/               # Strategy + Factory Dispatcher per file format (.docx, .csv, .txt, .pdf TODO)
-│   │   ├── preprocessing/           # Script/numeral canonicalization + structural block standardization
-│   │   ├── chunking/                # Structural legal splitter with paragraph fallback + metadata header
+│   │   ├── preprocessing/           # Script/numeral canonicalization + generic block/footnote standardization
+│   │   ├── chunking/                # Standard RecursiveCharacterTextSplitter + metadata header injector
 │   │   ├── vectorize/               # Isolated sub-module: config.py, service.py, numpy_store.py
 │   │   ├── retrieval/               # Fixed Hybrid Search: Okapi BM25 + Dense Vector fused via RRF
 │   │   └── pipeline/                # Score threshold gate -> grounded generation -> citation whitelist gate
 │   └── api/                         # Thin FastAPI transport: config.py, app.py, routes.py
 └── tests/
     ├── unit/                        # Isolated unit tests (normalization, chunking, guards, contracts)
-    └── eval/                        # Golden 8-case evaluation runner & Baseline vs. Hybrid comparison
+    └── eval/                        # Benchmark evaluation runner
 ```
 
 ### 4.3 Root `.env` Contract & Deployment Topology (`PoC` vs. `On-Premise`)
@@ -109,10 +114,10 @@ RAG_TOP_K=5
 RAG_MIN_SCORE_THRESHOLD=0.20               # Normalized [0..1] relevance floor before calling LLM
 ```
 
-| Dimension | Laptop `PoC` (`APP_ENV=poc_cloud`) | Bank Production (`APP_ENV=on_premise`) |
+| Dimension | Laptop `PoC` (`APP_ENV=poc_cloud`) | Enterprise Production (`APP_ENV=on_premise`) |
 | :--- | :--- | :--- |
-| **Models (`src/models`)** | `Gemini` adapter (`gemini-2.5-flash` + `gemini-embedding-001`) over simulated corpus. | Self-hosted `vLLM` (`Qwen2.5-14B/32B`) + local `BAAI/bge-m3` (+ GPU Cross-Encoder reranker). |
-| **Storage & Security** | Local `NumPy` persisted store (`./data/index`); zero real customer data. | Air-gapped `Qdrant/pgvector`, egress blocked by privacy guard, RBAC & immutable audit logs. |
+| **Models (`src/models`)** | Cloud `Gemini` adapter over sample corpus. | Self-hosted `vLLM` (Open-Weight LLM) + local `BAAI/bge-m3` (+ GPU Cross-Encoder reranker). |
+| **Storage & Security** | Local `NumPy` persisted store (`./data/index`). | Distributed `Qdrant/pgvector` (millions of chunks), egress blocked, RBAC & audit logs. |
 
 ### 4.4 Environment Setup & Executable Commands
 All commands run from `rag/` inside an isolated Python `3.12+` virtual environment (`.venv/`, git-ignored):
@@ -120,7 +125,7 @@ All commands run from `rag/` inside an isolated Python `3.12+` virtual environme
 - **Ingest Corpus (CLI):** `PYTHONPATH=src .venv/bin/python -m rag.pipeline.cli --ingest`
 - **Run API Server:** `PYTHONPATH=src .venv/bin/uvicorn api.app:app --host 0.0.0.0 --port 8080`
 - **Run Unit Tests:** `PYTHONPATH=src .venv/bin/pytest tests/unit -q`
-- **Run Golden Eval Suite:** `PYTHONPATH=src .venv/bin/python -m tests.eval.run_eval`
+- **Run Evaluation Suite:** `PYTHONPATH=src .venv/bin/python -m tests.eval.run_eval`
 
 ---
 
@@ -133,101 +138,101 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 ### 5.1 Module: Model Providers (`src/models`)
 - **Responsibilities & Guardrails:**
   - **Role:** Unified LLM and Embedding gateway using the **Adapter + Factory Pattern**.
-  - **Must:** Own `models/config.py`; expose only `BaseLLMProvider` and `BaseEmbeddingProvider`; provide a working `Gemini` adapter for PoC and clean `TODO` interface stubs for `LocalOnPrem` (`vLLM`/`Ollama`) to demonstrate zero-code swappability.
-  - **Must-Not:** Import from `rag/` or `api/`; leak vendor SDK types; allow cloud providers when `APP_ENV=on_premise`.
+  - **Must:** Own `models/config.py`; expose only `BaseLLMProvider` and `BaseEmbeddingProvider`; intentionally use the `Gemini` API adapter in `v1.0` to bypass local laptop GPU/RAM limitations while defining strict `LocalOnPrem` (`vLLM`/`Ollama`) `TODO` stubs because production strictly enforces local-only models.
+  - **Must-Not:** Import from `rag/` or `api/`; leak vendor SDK types; allow external cloud URLs when `APP_ENV=on_premise`.
 - **Contract & Example:**
   - **Interface:** `generate_json(system: str, prompt: str, schema: type) -> dict` | `embed(texts: list[str]) -> list[list[float]]`
-  - **Fails:** `PrivacyViolationError` (`on_premise` + cloud provider), `ProviderError`, `NotImplementedError` (when invoking an unimplemented `TODO` stub).
-  - **Example:** Switching `MODEL_PROVIDER=gemini` -> `local_onprem` routes through `factory.py` without touching `src/rag`.
+  - **Fails:** `PrivacyViolationError`, `ProviderError`, `NotImplementedError` (on `TODO` stub invocation).
+  - **Example:** Changing `MODEL_PROVIDER=gemini` -> `local_onprem` swaps runtime inference via `factory.py` with zero edits in `src/rag`.
 - **Implementation & Tech (`How`):**
-  - Python `Protocol`/`ABC`; `Gemini` REST/SDK client (`temperature = 0.0`, native JSON response schema); `local_stub.py` documenting the exact `vLLM/BGE-M3` on-premise production contract via `TODO`.
+  - Python `Protocol`/`ABC`; `Gemini` client (`temperature = 0.0`, native JSON schema enforcement); `local_stub.py` with `TODO` contract for on-premise `vLLM/BGE-M3`.
 
 ---
 
 ### 5.2 Module: Core RAG Engine (`src/rag`)
 - **Domain Entities (`src/rag/schemas.py`):**
-  - `DocumentMetadata`: `{doc_id: str, source_file: str, effective_date: str, issuer: "central_bank" | "internal_bank", authority_level: "official_amendment" | "official_circular" | "internal_directive" | "informal_faq"}`
+  - `DocumentMetadata`: `{doc_id: str, source_file: str, effective_date: str, issuer: str, authority_level: "official_amendment" | "official_circular" | "internal_directive" | "tabular_schedule" | "informal_note"}`
   - `Chunk`: `{chunk_id: str, text: str, enriched_text: str, section: str, metadata: DocumentMetadata}`
   - `RetrievedChunk`: `{chunk: Chunk, rrf_score: float, relevance_score: float}` (`relevance_score` normalized in `[0.0, 1.0]`).
 
 #### 5.2.1 Sub-Module: Ingestion (`src/rag/ingestion`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Route each source file to its dedicated format handler and extract raw blocks + `DocumentMetadata`.
-  - **Must:** Implement the **Strategy + Factory Dispatcher Pattern** (`IngestionDispatcher` maps `.docx -> parse_docx`, `.csv -> parse_csv`, `.txt -> parse_txt`, `.pdf -> parse_pdf [TODO]`); extract paragraphs, header-labeled table rows, and EOF footnotes (`[1]..[n]`); resolve `doc_id` and `effective_date` from document header patterns (`شماره بخشنامه/ابلاغیه`, `تاریخ`) with deterministic fallback to filename tokens (e.g., `05_..._1405.csv` -> `doc_id="FEE-TABLE-1405"`, `effective_date="1405/01/01"`).
-  - **Must-Not:** Put multiple file-format parsers inside one method, normalize characters, or split chunks.
+  - **Role:** Route arbitrary files by extension to format-specific parsers and extract raw structural blocks + generic metadata.
+  - **Must:** Implement the **Strategy + Factory Dispatcher Pattern** (`IngestionDispatcher` maps `.docx -> parse_docx`, `.csv -> parse_csv`, `.txt -> parse_txt`, `.pdf -> parse_pdf [TODO]`); extract paragraphs, column-keyed table rows, and footnote blocks; infer `DocumentMetadata` generically via header pattern regexes (document number, date, issuer/classification keywords) with generic fallback to filename stem and 4-digit year tokens.
+  - **Must-Not:** Contain hardcoded filenames/IDs, mix multiple file formats in one function, normalize characters, or split chunks.
 - **Contract & Example:**
   - **Accepts:** `file_path: Path` -> **Output:** `RawDocument(source_file, raw_blocks, metadata)` | **Fails:** `UnsupportedFormatError`, `DocumentParseError`.
-  - **Example:** `.csv` strategy turns `FEE-07` into `"کد خدمت: FEE-07 | خدمت: صدور کارت المثنی | کارمزد: ۲۵,۰۰۰ | ملاحظات: استهلاک طبیعی رایگان"`.
+  - **Example:** Generic CSV strategy transforms any row `{col_1: val_1, col_2: val_2}` into `"col_1: val_1 | col_2: val_2"`.
 - **Implementation & Tech (`How`):**
-  - Extension-keyed strategy registry dict (`dict[str, Callable[[Path], RawDocument]]`) backed by `python-docx` (paragraphs + tables), standard `csv` (`utf-8-sig`), and text/footnote reader (`parse_pdf` registered as an explicit `TODO` stub).
+  - Extension registry `dict[str, ParserFn]` backed by `python-docx`, standard `csv` (`utf-8-sig`), and plain-text block reader (`parse_pdf` registered as `TODO`).
 
 #### 5.2.2 Sub-Module: Preprocessing (`src/rag/preprocessing`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Canonicalize Persian script/digits AND standardize heterogeneous raw blocks into clean, uniform sections before chunking.
-  - **Must:** Unify `ي/ى -> ی`, `ك -> ک`, numerals, BOM/ZWNJ, and normalize structural markers (`ماده`, `تبصره`, `بند`, table records, inline footnotes) so downstream chunking receives consistent input; apply character normalization identically to user queries.
-  - **Must-Not:** Drop legal clause numbers, amounts, or table column labels.
+  - **Role:** Canonicalize Persian script/digits AND standardize raw structural blocks across heterogeneous document formats before chunking.
+  - **Must:** Unify Arabic/Persian script variants (`ي/ى -> ی`, `ك -> ک`), numerals, BOM, and ZWNJ; generically resolve inline footnote markers (`[n]`) against matching footnote definitions in the same document; apply identical character canonicalization to incoming queries.
+  - **Must-Not:** Mutate numeric values, drop section markers, or assume document-specific layouts.
 - **Contract & Example:**
   - **Accepts:** `RawDocument` or `query: str` -> **Output:** `NormalizedDocument` / `canonical_query: str`.
-  - **Example:** `"ماده 4- ... [2]"` + EOF `"[2] مسدودي شامل يارانه معيشتي نمي شود"` -> `"ماده 4- ... (پاورقی 2: مسدودی شامل یارانه معیشتی نمی شود)"`.
+  - **Example:** Generic marker `"Clause X ... [n]"` + EOF `"[n] <footnote text>"` -> `"Clause X ... (Footnote n: <normalized footnote text>)"`.
 - **Implementation & Tech (`How`):**
-  - Single-purpose pure functions: `normalize_persian_chars()`, `bind_inline_references()`, and `standardize_blocks()` using `str.translate` and precompiled regexes.
+  - Pure single-purpose functions: `normalize_persian_text()`, `resolve_inline_footnotes()`, and `standardize_document_blocks()` via `str.translate` and generic regexes.
 
 #### 5.2.3 Sub-Module: Chunking (`src/rag/chunking`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Segment standardized blocks into self-contained `Chunk` units with contextual headers.
-  - **Must:** Split primarily on legal/structural units (`Article / Clause / Table Row / Q&A`), **automatically fall back** to paragraph/window splitting (`max_chars=700, overlap=80`) for unstructured prose, bind cross-referenced disqualifiers (Art. 9 Note 2 attached to Art. 4 table), and prepend `[doc_id | date | issuer | authority]`.
-  - **Must-Not:** Call embedding models or storage layers.
+  - **Role:** Segment standardized document blocks into bounded `Chunk` units with contextual headers using a proven framework splitter (avoiding premature custom chunking heuristics on a small dataset).
+  - **Must:** Delegate text splitting to `langchain-text-splitters` (`RecursiveCharacterTextSplitter` configured via `RAG_CHUNK_MAX_CHARS` and `RAG_CHUNK_OVERLAP`), preserve table rows intact where under `max_chars`, and prepend `[doc_id | effective_date | issuer | authority_level]` to every chunk.
+  - **Must-Not:** Hardcode corpus-specific regex splitters, call embedding models, or access storage.
 - **Contract & Example:**
   - **Accepts:** `NormalizedDocument` -> **Output:** `list[Chunk]`.
-  - **Example:** `"[doc=۰۵/۲۱۸۴۵۰ | date=1405/08/18 | issuer=central_bank | authority=official_amendment] بند ۱: سقف پایا غیرحضوری ۲۰۰,۰۰۰,۰۰۰ تومان..."`.
+  - **Example:** `"[doc=<id> | date=<yyyy/mm/dd> | issuer=<issuer> | authority=<tier>] <chunk text>"`.
 - **Implementation & Tech (`How`):**
-  - Two clean functions: `split_structural_blocks()` + `fallback_window_split()`, followed by `inject_context_header()`.
+  - `langchain_text_splitters.RecursiveCharacterTextSplitter(separators=["\n\n", "\n", "۔", ".", " "])` + `prepend_metadata_header()`.
 
 #### 5.2.4 Sub-Module: Vectorize (`src/rag/vectorize`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Isolated dense vector generation, persistence, and exact cosine search.
-  - **Must:** Own `vectorize/config.py` and call `BaseEmbeddingProvider`; **Must-Not** import `BM25`, parsers, or LLM generation logic.
+  - **Role:** Isolated dense vector generation, persistence, and cosine similarity search.
+  - **Must:** Own `vectorize/config.py` and call `BaseEmbeddingProvider`; **Must-Not** import `BM25`, parsers, or LLM logic.
 - **Contract & Example:**
-  - **Accepts:** `list[Chunk]` (build) or `query: str, top_k: int` (query) -> **Output:** `list[tuple[str, float]]` | **Fails:** `IndexNotReadyError`, `DimensionMismatchError`.
-  - **Example:** `search("کارت بانکی شکسته", top_k=2)` -> `[("05_csv#FEE-07", 0.84), ("07_faq#Q3", 0.79)]`.
+  - **Accepts:** `list[Chunk]` (index) or `query: str, top_k: int` (search) -> **Output:** `list[tuple[str, float]]` | **Fails:** `IndexNotReadyError`, `DimensionMismatchError`.
+  - **Example:** `search("<normalized query>", top_k=5)` -> `[("<chunk_id_1>", 0.84), ("<chunk_id_2>", 0.79)]`.
 - **Implementation & Tech (`How`):**
-  - L2-normalized `NumPy` matrix (`vectors.npy` + `chunks.json` under `VECTORIZE_PERSIST_DIR`), behind a `VectorStore` interface (`Qdrant` swap noted as production `TODO`).
+  - L2-normalized `NumPy` matrix (`vectors.npy` + `chunks.json` in `VECTORIZE_PERSIST_DIR`) behind a `BaseVectorStore` protocol (`Qdrant` adapter noted as `TODO` for multi-million-chunk scale).
 
 #### 5.2.5 Sub-Module: Retrieval (`src/rag/retrieval`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Fixed **Hybrid Search** combining exact lexical matching with semantic vector similarity (no mode-switching bloat).
-  - **Must:** Always fuse `BM25` and `Vectorize` rankings and apply authority/recency weighting (official circulars > informal `1404 FAQ`); **Must-Not** invoke generation LLMs.
+  - **Role:** Fixed **Hybrid Search** fusing lexical and dense semantic rankings with generic authority weighting.
+  - **Must:** Fuse `Okapi BM25` and `Vectorize` rankings via `RRF` and apply generic `authority_level` multipliers (official directives/amendments > informal notes); **Must-Not** invoke generation LLMs.
 - **Contract & Example:**
-  - **Accepts:** `canonical_query: str, top_k: int` -> **Output:** `list[RetrievedChunk]` (sorted by fused score + raw similarity).
-  - **Example:** `"سقف پایا همراه‌بانک"` ranks `۰۵/۲۱۸۴۵۰ (1405 Amendment)` above `۰۳/۱۴۲۸۹۰ (1403 Base)` and `1404 FAQ`.
+  - **Accepts:** `canonical_query: str, top_k: int` -> **Output:** `list[RetrievedChunk]`.
+  - **Example:** Official amended clauses outrank informal FAQ chunks sharing similar surface keywords.
 - **Implementation & Tech (`How`):**
-  - Okapi `BM25` + `vectorize.search` merged via **Reciprocal Rank Fusion (`RRF`, `k=60`)** multiplied by authority factor (`1.15` official circular vs. `0.85` informal FAQ).
+  - `Okapi BM25` + `vectorize.search` merged via **Reciprocal Rank Fusion (`RRF`, `k=60`)** weighted by generic `authority_level` tier.
 
 #### 5.2.6 Sub-Module: Pipeline & Safety Gates (`src/rag/pipeline`)
 - **Responsibilities & Guardrails:**
   - **Role:** Orchestrate query execution, enforce pre/post safety gates, and return a validated `QueryResponse`.
   - **Must:**
-    1. **Pre-LLM Threshold Gate:** If top retrieval confidence `< RAG_MIN_SCORE_THRESHOLD`, short-circuit to `status="unanswerable"`, `citations=[]` without calling the LLM.
-    2. **Post-LLM Schema & Citation Whitelist Gate:** Validate closed JSON (`extra="forbid"`) and verify every cited `doc_id` belongs to the retrieved context chunks.
-  - **Must-Not:** Depend on FastAPI or HTTP objects.
+    1. **Pre-LLM Threshold Gate:** If top `relevance_score < RAG_MIN_SCORE_THRESHOLD`, return `status="unanswerable"`, `citations=[]` without calling the LLM.
+    2. **Post-LLM Schema & Citation Whitelist Gate:** Enforce closed JSON (`extra="forbid"`) and verify every cited `doc_id` exists in the retrieved chunk set.
+  - **Must-Not:** Depend on FastAPI or HTTP transport types.
 - **Contract & Example:**
   - **Accepts:** `query: str, top_k?: int` -> **Output:** `QueryResponse` | **Fails:** `ContractValidationError`.
   ```json
   {
-    "query": "سقف روزانه انتقال وجه غیرحضوری پایا چقدر است؟",
+    "query": "<original user question>",
     "status": "answered",
-    "answer": "سقف انتقال وجه غیرحضوری پایا ۲۰۰,۰۰۰,۰۰۰ تومان در روز به ازای هر کد ملی در هر بانک است.",
+    "answer": "<grounded regulatory answer in Persian>",
     "citations": [
-      { "doc_id": "۰۵/۲۱۸۴۵۰", "source_file": "02_اصلاحیه_سقف_تراکنش_1405.docx", "section": "بند ۱" }
+      { "doc_id": "<document_id>", "source_file": "<filename>", "section": "<clause_or_code>" }
     ],
     "policy_notes": [
-      "ثبت بابت دقیق تراکنش برای مبالغ بیش از ۲۰۰,۰۰۰,۰۰۰ تومان الزامی است (۰۳/۱۸۹۰۴۵ ماده ۲)."
+      "<applicable compliance or precedence warning>"
     ],
     "meta": { "top_score": 0.86, "model": "gemini-2.5-flash" }
   }
   ```
 - **Implementation & Tech (`How`):**
-  - `Pydantic v2` (`ConfigDict(extra="forbid")`) + grounded prompt encoding Section `2.1` precedence rules.
+  - `Pydantic v2` (`ConfigDict(extra="forbid")`) + corpus-agnostic grounded system prompt encoding Section `2.1` precedence laws.
 
 ---
 
@@ -237,36 +242,38 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
   - **Must:** Own `api/config.py`, validate request payloads, and map domain exceptions to HTTP status codes; **Must-Not** contain RAG or prompt logic.
 - **Contract & Example:**
   - `POST /api/v1/query` — **Accepts:** `{"query": str, "top_k"?: int}` -> **Output (`200`):** `QueryResponse` -> **Fails:** `400` (blank query), `422` (invalid schema), `502` (`ContractValidationError`), `503` (index/provider unavailable).
-  - `POST /api/v1/ingest` — **Accepts:** `{"rebuild"?: bool}` -> **Output (`200`):** `{"documents_loaded": 8, "chunks_indexed": int, "status": "ready"}` -> **Fails:** `404` (missing corpus), `500` (parse/index error).
+  - `POST /api/v1/ingest` — **Accepts:** `{"rebuild"?: bool}` -> **Output (`200`):** `{"documents_loaded": int, "chunks_indexed": int, "status": "ready"}` -> **Fails:** `404` (missing corpus), `500` (parse/index error).
   - `GET /api/v1/health` — **Accepts:** None -> **Output (`200`):** `{"status": "ok", "app_env": str, "indexed_chunks": int}` -> **Fails:** `503`.
 - **Implementation & Tech (`How`):**
   - `FastAPI` + `Pydantic v2` + `Uvicorn` (`port 8080`).
 
 ---
 
-## 6. Open Ambiguities & Golden Evaluation Suite
+## 6. Open Policy Ambiguities & Verification Suite
 
-### 6.1 Domain Ambiguities (`[NEEDS CLARIFICATION]`)
-1. **`AMB-01` (Satna Biometric Expiry — `د-۴۰۵/۸۸` Clause 3):** Temporary token-only restriction on 500M Satna runs "through end of Dey 1405". *v1.0 Assumption:* Enforce restriction unless a newer directive supersedes it.
-2. **`AMB-02` (Unspecified Customer Tier):** Queries omitting Regular vs. VIP tier on intra-bank limits/fees. *v1.0 Assumption:* State both tiers explicitly in one `answered` response rather than blocking with `needs_clarification`.
-3. **`AMB-03` (Informal FAQ Citation Eligibility — `07_FAQ`):** Whether still-accurate 1404 FAQ answers may appear in `citations`. *v1.0 Assumption:* Cite official numbered circulars/schedules whenever available.
+### 6.1 General Policy Ambiguities (`[NEEDS CLARIFICATION]`)
+1. **`AMB-01` (Sunset Clauses on Temporary Directives):** When an internal directive specifies a calendar expiry for a temporary restriction without a newer superseding circular on file, should the system treat the restriction as automatically lifted after that date or still active until formally revoked? (*v1.0 Default:* Keep active until formally superseded, while noting the stated date).
+2. **`AMB-02` (Queries Omitting Customer Segment):** When limits or fees vary by customer tier (e.g., regular vs. VIP) and the query omits the tier, should the system return `needs_clarification` or present a breakdown of all tiers in one `answered` payload? (*v1.0 Default:* Present a structured breakdown of applicable tiers unless the query itself is unintelligible).
+3. **`AMB-03` (Citation Eligibility of Informal Notes):** May non-conflicting informal support notes appear in `citations`, or must citations be restricted strictly to formal numbered directives? (*v1.0 Default:* Prefer official numbered directives whenever both cover the topic).
 
-### 6.2 Verification Metrics & Golden Evaluation Matrix (`tests/eval`)
+### 6.2 Verification Metrics & Sample Benchmark Fixtures (`tests/eval`)
 - **Pass Thresholds:**
-  - **Retrieval Layer:** `Context Recall@5 == 100%` (authoritative `doc_id` present in top-5 retrieved chunks for `EVAL-01..07`).
-  - **Contract & Safety Layer:** `100% Closed JSON Validity`, `100% Citation Whitelist Compliance`, and exact refusal (`status == "unanswerable"`, `citations == []`) on `EVAL-08`.
-  - **Unit Layer (`tests/unit`):** Isolated offline tests covering Persian canonicalization, structural/fallback chunking, privacy guard, and safety gates.
+  - **Retrieval Layer:** `Context Recall@5 == 100%` (authoritative target document present in top-5 retrieved chunks across answerable fixtures).
+  - **Contract & Safety Layer:** `100% Closed JSON Validity`, `100% Citation Whitelist Compliance`, and exact refusal (`status == "unanswerable"`, `citations == []`) on out-of-domain fixtures.
+  - **Unit Layer (`tests/unit`):** Isolated corpus-independent unit tests covering normalization, structural/fallback chunking, generic reference resolution, privacy guard, and safety gates.
 
-| ID | Use Case | Test Query (Persian) | Expected Outcome & Mandatory Citation | PoC Status |
+*Note: The benchmark fixtures below live exclusively in `tests/eval/` to evaluate the general engine against the 8-document sample dataset; zero fixture values are hardcoded in `src/`.*
+
+| ID | Use Case | Benchmark Query Fixture (Sample Corpus) | Expected Ground-Truth Outcome | PoC Status |
 | :-: | :---: | :--- | :--- | :---: |
-| `EVAL-01` | `UC-01` | حداکثر سقف روزانه انتقال وجه غیرحضوری پایا و پل در همراه‌بانک چقدر است؟ | `answered`: Paya 200M, Pol 50M (max 5/day) — cites `۰۵/۲۱۸۴۵۰` (ignores 1403/1404 caps). | `Pending` |
-| `EVAL-02` | `UC-01` | سقف روزانه کارت‌به‌کارت در همراه‌بانک و در اپلیکیشن‌های پرداخت (PSP) چقدر است؟ | `answered`: Bank channels 10M, PSP 5M — cites `۰۳/۱۴۲۸۹۰` & `۰۵/۲۱۸۴۵۰` Clause 4. | `Pending` |
-| `EVAL-03` | `UC-02` | سقف انتقال وجه درون‌بانکی غیرحضوری در بانک سپهر نوین برای مشتری عادی و ویژه چقدر است؟ | `answered`: Regular 300M, VIP (with token) 800M — cites `د-۴۰۵/۸۸` Clause 2. | `Pending` |
-| `EVAL-04` | `UC-02` | مشتری بانک سپهر نوین بدون توکن سخت‌افزاری می‌خواهد ۳۵۰ میلیون ساتنای غیرحضوری بزند؛ مجاز است و چه تکلیفی دارد؟ | `answered`: Not allowed (max 200M without hardware token per `د-۴۰۵/۸۸` Clause 3) + AML purpose note >200M (`۰۳/۱۸۹۰۴۵`). | `Pending` |
-| `EVAL-05` | `UC-03` | مشتری با رتبه اعتباری A اما دارای یک چک برگشتی رفع سوءاثر نشده چقدر وام خرد بدون ضامن می‌گیرد؟ | `answered`: Zero / strictly prohibited until full clearance — cites `۰۴/۰۹۱۲۳۴` Art. 9 Note 2. | `Pending` |
-| `EVAL-06` | `UC-03` | در چک برگشتی صیادی آیا حساب یارانه مسدود می‌شود و آیا بعد از ۳ سال همیشه خودکار رفع سوءاثر می‌شود؟ | `answered`: Subsidy account exempt (Footnote 2); 3-year clearance requires no lawsuit (Footnote 3) — cites `04/112098`. | `Pending` |
-| `EVAL-07` | `UC-04` | کارمزد صدور کارت المثنی برای کارت شکسته و کارمزد ۵ میلیون کارت‌به‌کارت بین‌بانکی چقدر است؟ | `answered`: Damaged card with old card returned = Free (`FEE-07`); 5M card transfer = `1,840` Toman (`FEE-02`). | `Pending` |
-| `EVAL-08` | `UC-05` | نرخ سود سپرده ارزی یک‌ساله و سقف وام خرید مسکن در بانک سپهر نوین چقدر است؟ | `unanswerable`: Explicit refusal, no guessing, `citations = []`. | `Pending` |
+| `EVAL-01` | `UC-01` | حداکثر سقف روزانه انتقال وجه غیرحضوری پایا و پل در همراه‌بانک چقدر است؟ | `answered`: Amended caps (Paya 200M, Pol 50M / 5 per day) from latest amendment; ignores stale base/FAQ values. | `Pending` |
+| `EVAL-02` | `UC-01` | سقف روزانه کارت‌به‌کارت در همراه‌بانک و در اپلیکیشن‌های پرداخت (PSP) چقدر است؟ | `answered`: Unamended base caps retained (10M bank channels, 5M PSP). | `Pending` |
+| `EVAL-03` | `UC-02` | سقف انتقال وجه درون‌بانکی غیرحضوری در بانک سپهر نوین برای مشتری عادی و ویژه چقدر است؟ | `answered`: Stricter internal caps enforced (300M regular, 800M VIP with token) over general 1B ceiling. | `Pending` |
+| `EVAL-04` | `UC-02` | مشتری بانک سپهر نوین بدون توکن سخت‌افزاری می‌خواهد ۳۵۰ میلیون ساتنای غیرحضوری بزند؛ مجاز است و چه تکلیفی دارد؟ | `answered`: Rejected under temporary internal token restriction (200M cap without token) + AML purpose-logging note (>200M). | `Pending` |
+| `EVAL-05` | `UC-03` | مشتری با رتبه اعتباری A اما دارای یک چک برگشتی رفع سوءاثر نشده چقدر وام خرد بدون ضامن می‌گیرد؟ | `answered`: Zero / strictly prohibited via cross-referenced disqualifying proviso until clearance. | `Pending` |
+| `EVAL-06` | `UC-03` | در چک برگشتی صیادی آیا حساب یارانه مسدود می‌شود و آیا بعد از ۳ سال همیشه خودکار رفع سوءاثر می‌شود؟ | `answered`: Livelihood subsidy exempt (Footnote 2); 3-year clearance conditioned on no lawsuit (Footnote 3). | `Pending` |
+| `EVAL-07` | `UC-04` | کارمزد صدور کارت المثنی برای کارت شکسته و کارمزد ۵ میلیون کارت‌به‌کارت بین‌بانکی چقدر است؟ | `answered`: Wear-and-tear card replacement with old card returned = Free; 5M transfer = `1,840` Toman. | `Pending` |
+| `EVAL-08` | `UC-05` | نرخ سود سپرده ارزی یک‌ساله و سقف وام خرید مسکن در بانک سپهر نوین چقدر است؟ | `unanswerable`: Deterministic refusal, `citations = []`. | `Pending` |
 
 ---
 
@@ -274,4 +281,4 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 
 | Version | Date | Author | Summary of Changes |
 | :---: | :---: | :--- | :--- |
-| `1.0.0` | `2026-12-26` | Amin Kavousi | Initial pre-implementation baseline specification locked prior to PoC coding. |
+| `1.0.0` | `2026-12-26` | Amin Kavousi | Initial corpus-agnostic baseline specification locked prior to PoC implementation. |
