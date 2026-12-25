@@ -93,26 +93,42 @@ rag/
     └── eval/                        # Benchmark evaluation runner
 ```
 
-### 4.3 Root `.env` Contract & Deployment Topology (`PoC` vs. `On-Premise`)
+### 4.3 Root `.env` Contract & Scoped Module Config Ownership
+
+Source documents live outside the repository (`CORPUS_DIR=../materials`) to keep data separate from source code. Every relative path (`CORPUS_DIR`, `VECTORIZE_PERSIST_DIR`) MUST resolve relative to the `rag/` project root, never the caller's working directory.
 
 ```ini
+# Global & Models -> src/models/config.py
 APP_ENV=poc_cloud                          # "poc_cloud" | "on_premise" (blocks cloud adapters when on_premise)
-API_HOST=0.0.0.0
-API_PORT=8080
-
 MODEL_PROVIDER=gemini                      # "gemini" (active PoC) | "local_onprem" (architectural TODO stub)
 GEMINI_API_KEY=your_api_key_here
 LLM_MODEL_NAME=gemini-2.5-flash
 LLM_TEMPERATURE=0.0
 EMBEDDING_MODEL_NAME=gemini-embedding-001
 
+# API Transport -> src/api/config.py
+API_HOST=0.0.0.0
+API_PORT=8080
+API_MAX_TOP_K=20
+
+# Core RAG -> src/rag/config.py
 CORPUS_DIR=../materials
-VECTORIZE_PERSIST_DIR=./data/index
 RAG_CHUNK_MAX_CHARS=700
 RAG_CHUNK_OVERLAP=80
 RAG_TOP_K=5
 RAG_MIN_SCORE_THRESHOLD=0.20               # Normalized [0..1] relevance floor before calling LLM
+
+# Vectorize -> src/rag/vectorize/config.py
+VECTORIZE_PERSIST_DIR=./data/index
+VECTORIZE_METRIC=cosine
 ```
+
+| Module Config File | Owned Keys | Validation / Guard Responsibilities |
+| :--- | :--- | :--- |
+| `src/models/config.py` | `APP_ENV`, `MODEL_PROVIDER`, `GEMINI_API_KEY`, `LLM_MODEL_NAME`, `LLM_TEMPERATURE`, `EMBEDDING_MODEL_NAME` | Blocks cloud providers when `APP_ENV=on_premise`; requires non-empty key for `gemini`; bounds `0.0 <= LLM_TEMPERATURE <= 1.0`. |
+| `src/rag/config.py` | `CORPUS_DIR`, `RAG_CHUNK_MAX_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_TOP_K`, `RAG_MIN_SCORE_THRESHOLD` | Resolves `CORPUS_DIR` relative to `rag/` root; enforces `overlap < max_chars`, `top_k >= 1`, `0.0 <= threshold <= 1.0`. |
+| `src/rag/vectorize/config.py` | `VECTORIZE_PERSIST_DIR`, `VECTORIZE_METRIC` | Resolves `VECTORIZE_PERSIST_DIR` relative to `rag/` root; restricts metric to `cosine`. |
+| `src/api/config.py` | `API_HOST`, `API_PORT`, `API_MAX_TOP_K` | Validates port range (`1..65535`) and upper bound on client-requested `top_k`. |
 
 | Dimension | Laptop `PoC` (`APP_ENV=poc_cloud`) | Enterprise Production (`APP_ENV=on_premise`) |
 | :--- | :--- | :--- |
@@ -136,6 +152,7 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 ---
 
 ### 5.1 Module: Model Providers (`src/models`)
+- **Scoped Config (`src/models/config.py`):** Covers `APP_ENV`, `MODEL_PROVIDER`, `GEMINI_API_KEY`, `LLM_MODEL_NAME`, `LLM_TEMPERATURE`, `EMBEDDING_MODEL_NAME`.
 - **Responsibilities & Guardrails:**
   - **Role:** Unified LLM and Embedding gateway using the **Adapter + Factory Pattern**.
   - **Must:** Own `models/config.py`; expose only `BaseLLMProvider` and `BaseEmbeddingProvider`; intentionally use the `Gemini` API adapter in `v1.0` to bypass local laptop GPU/RAM limitations while defining strict `LocalOnPrem` (`vLLM`/`Ollama`) `TODO` stubs because production strictly enforces local-only models.
@@ -150,6 +167,7 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 ---
 
 ### 5.2 Module: Core RAG Engine (`src/rag`)
+- **Scoped Config (`src/rag/config.py`):** Covers `CORPUS_DIR` (resolved relative to `rag/` root), `RAG_CHUNK_MAX_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_TOP_K`, `RAG_MIN_SCORE_THRESHOLD`.
 - **Domain Entities (`src/rag/schemas.py`):**
   - `DocumentMetadata`: `{doc_id: str, source_file: str, effective_date: str, issuer: str, authority_level: "official_amendment" | "official_circular" | "internal_directive" | "tabular_schedule" | "informal_note"}`
   - `Chunk`: `{chunk_id: str, text: str, enriched_text: str, section: str, metadata: DocumentMetadata}`
@@ -157,11 +175,12 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 
 #### 5.2.1 Sub-Module: Ingestion (`src/rag/ingestion`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Route arbitrary files by extension to format-specific parsers and extract raw structural blocks + generic metadata.
-  - **Must:** Implement the **Strategy + Factory Dispatcher Pattern** (`IngestionDispatcher` maps `.docx -> parse_docx`, `.csv -> parse_csv`, `.txt -> parse_txt`, `.pdf -> parse_pdf [TODO]`); extract paragraphs, column-keyed table rows, and footnote blocks; infer `DocumentMetadata` generically via header pattern regexes (document number, date, issuer/classification keywords) with generic fallback to filename stem and 4-digit year tokens.
-  - **Must-Not:** Contain hardcoded filenames/IDs, mix multiple file formats in one function, normalize characters, or split chunks.
+  - **Role:** Discover valid source files in a corpus directory, route each file by extension to its dedicated parser, and extract raw structural blocks + generic metadata.
+  - **Must:** Implement the **Strategy + Factory Dispatcher Pattern** (`IngestionDispatcher` maps `.docx -> parse_docx`, `.csv -> parse_csv`, `.txt -> parse_txt`, `.pdf -> parse_pdf [TODO]`); scan `corpus_dir` recursively in deterministic sorted order, **ignoring hidden/temp/lock files (`.*`, `._*`, `~$*`)** and skipping unsupported extensions with a warning log; extract paragraphs, column-keyed table rows, and footnote blocks; infer `DocumentMetadata` generically via header regexes with fallback to filename stem and 4-digit year tokens.
+  - **Must-Not:** Contain hardcoded filenames/IDs, crash the batch on OS/Office lock files, mix multiple formats in one function, normalize characters, or split chunks.
 - **Contract & Example:**
-  - **Accepts:** `file_path: Path` -> **Output:** `RawDocument(source_file, raw_blocks, metadata)` | **Fails:** `UnsupportedFormatError`, `DocumentParseError`.
+  - **Accepts:** `load_corpus(corpus_dir: Path) -> list[RawDocument]` | `parse_file(file_path: Path) -> RawDocument`
+  - **Fails:** `CorpusNotFoundError` (missing dir or zero supported files), `UnsupportedFormatError` (single-file call), `DocumentParseError`.
   - **Example:** Generic CSV strategy transforms any row `{col_1: val_1, col_2: val_2}` into `"col_1: val_1 | col_2: val_2"`.
 - **Implementation & Tech (`How`):**
   - Extension registry `dict[str, ParserFn]` backed by `python-docx`, standard `csv` (`utf-8-sig`), and plain-text block reader (`parse_pdf` registered as `TODO`).
@@ -189,6 +208,7 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
   - `langchain_text_splitters.RecursiveCharacterTextSplitter(separators=["\n\n", "\n", "۔", ".", " "])` + `prepend_metadata_header()`.
 
 #### 5.2.4 Sub-Module: Vectorize (`src/rag/vectorize`)
+- **Scoped Config (`src/rag/vectorize/config.py`):** Covers `VECTORIZE_PERSIST_DIR` (resolved relative to `rag/` root) and `VECTORIZE_METRIC` (`cosine`).
 - **Responsibilities & Guardrails:**
   - **Role:** Isolated dense vector generation, persistence, and cosine similarity search.
   - **Must:** Own `vectorize/config.py` and call `BaseEmbeddingProvider`; **Must-Not** import `BM25`, parsers, or LLM logic.
@@ -237,9 +257,10 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 ---
 
 ### 5.3 Module: HTTP Transport (`src/api`)
+- **Scoped Config (`src/api/config.py`):** Covers `API_HOST`, `API_PORT`, `API_MAX_TOP_K`.
 - **Responsibilities & Guardrails:**
   - **Role:** Thin REST interface exposing `rag/pipeline` and `rag/ingestion`.
-  - **Must:** Own `api/config.py`, validate request payloads, and map domain exceptions to HTTP status codes; **Must-Not** contain RAG or prompt logic.
+  - **Must:** Own `api/config.py`, validate request payloads, enforce `top_k <= API_MAX_TOP_K`, read corpus location strictly from `rag/config.py` (never accept client filesystem paths, preventing Path Traversal), and map domain exceptions to HTTP status codes; **Must-Not** contain RAG or prompt logic.
 - **Contract & Example:**
   - `POST /api/v1/query` — **Accepts:** `{"query": str, "top_k"?: int}` -> **Output (`200`):** `QueryResponse` -> **Fails:** `400` (blank query), `422` (invalid schema), `502` (`ContractValidationError`), `503` (index/provider unavailable).
   - `POST /api/v1/ingest` — **Accepts:** `{"rebuild"?: bool}` -> **Output (`200`):** `{"documents_loaded": int, "chunks_indexed": int, "status": "ready"}` -> **Fails:** `404` (missing corpus), `500` (parse/index error).
