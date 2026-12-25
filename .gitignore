@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python Virtual Environment & Bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.installed.cfg
+dist/
+build/
+
+# Persisted Vector Index & Local Data Artifacts
+data/
+*.npy
+
+# Testing & Tooling Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS & Editor Files
+.DS_Store
+._*
+.idea/
+.vscode/
