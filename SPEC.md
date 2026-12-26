@@ -1,8 +1,8 @@
 ---
 spec_id: SPEC-001
 title: Banking Regulatory Compliance Assistant
-version: 1.0.0
-status: Pre-Implementation Baseline
+version: 1.1.0
+status: Implemented (PoC — Pending v1.1.0 Re-Eval)
 methodology: Spec-Anchored SDD
 author: Amin Kavousi
 last_updated: 2026-12-26
@@ -85,7 +85,7 @@ rag/
 │   │   ├── preprocessing/           # Script/numeral canonicalization + generic block/footnote standardization
 │   │   ├── chunking/                # Standard RecursiveCharacterTextSplitter + metadata header injector
 │   │   ├── vectorize/               # Isolated sub-module: config.py, service.py, numpy_store.py
-│   │   ├── retrieval/               # Fixed Hybrid Search: Okapi BM25 + Dense Vector fused via RRF
+│   │   ├── retrieval/               # Hybrid Search: Persian-stemmed BM25 + Dense Vector -> RRF + diversity + cross-ref boost
 │   │   └── pipeline/                # Score threshold gate -> grounded generation -> citation whitelist gate
 │   └── api/                         # Thin FastAPI transport: config.py, app.py, routes.py
 └── tests/
@@ -102,7 +102,7 @@ Source documents live outside the repository (`CORPUS_DIR=../materials`) to keep
 APP_ENV=poc_cloud                          # "poc_cloud" | "on_premise" (blocks cloud adapters when on_premise)
 MODEL_PROVIDER=gemini                      # "gemini" (active PoC) | "local_onprem" (architectural TODO stub)
 GEMINI_API_KEY=your_api_key_here
-LLM_MODEL_NAME=gemini-2.5-flash
+LLM_MODEL_NAME=gemini-3.5-flash-lite
 LLM_TEMPERATURE=0.0
 EMBEDDING_MODEL_NAME=gemini-embedding-001
 
@@ -162,7 +162,7 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
   - **Fails:** `PrivacyViolationError`, `ProviderError`, `NotImplementedError` (on `TODO` stub invocation).
   - **Example:** Changing `MODEL_PROVIDER=gemini` -> `local_onprem` swaps runtime inference via `factory.py` with zero edits in `src/rag`.
 - **Implementation & Tech (`How`):**
-  - Python `Protocol`/`ABC`; `Gemini` client (`temperature = 0.0`, native JSON schema enforcement); `local_stub.py` with `TODO` contract for on-premise `vLLM/BGE-M3`.
+  - Python `Protocol`/`ABC`; `Gemini` client (`temperature = 0.0`, native JSON schema enforcement, `429` `RetryInfo`-aware backoff capped at `65s`, `25`-chunk embedding batches for Free Tier RPM/TPM limits); `local_stub.py` with `TODO` contract for on-premise `vLLM/BGE-M3`.
 
 ---
 
@@ -220,13 +220,13 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 
 #### 5.2.5 Sub-Module: Retrieval (`src/rag/retrieval`)
 - **Responsibilities & Guardrails:**
-  - **Role:** Fixed **Hybrid Search** fusing lexical and dense semantic rankings with generic authority weighting.
-  - **Must:** Fuse `Okapi BM25` and `Vectorize` rankings via `RRF` and apply generic `authority_level` multipliers (official directives/amendments > informal notes); **Must-Not** invoke generation LLMs.
+  - **Role:** Fixed **Hybrid Search** fusing lexical and dense semantic rankings with generic authority weighting, document diversity, and inter-document cross-reference expansion.
+  - **Must:** Fuse `Okapi BM25` (with lightweight Persian morphological stemming and universal function-word stopword filtering) and `Vectorize` rankings over a `6 × top_k` candidate pool via `RRF`; apply generic `authority_level` multipliers (official directives/amendments > informal notes), mild preamble (`مقدمه`) de-emphasis (`0.85`), per-document diminishing returns (`1.0, 0.95, 0.80, 0.65`) to prevent single-document crowding, and a bounded generic cross-reference boost for indexed `doc_id`s explicitly cited inside provisional top-k chunks; **Must-Not** invoke generation LLMs or hardcode document IDs.
 - **Contract & Example:**
   - **Accepts:** `canonical_query: str, top_k: int` -> **Output:** `list[RetrievedChunk]`.
-  - **Example:** Official amended clauses outrank informal FAQ chunks sharing similar surface keywords.
+  - **Example:** Official amended clauses outrank informal FAQ chunks sharing similar surface keywords, and a top-k clause citing another circular's `doc_id` promotes the cited circular's best substantive chunk into the context window.
 - **Implementation & Tech (`How`):**
-  - `Okapi BM25` + `vectorize.search` merged via **Reciprocal Rank Fusion (`RRF`, `k=60`)** weighted by generic `authority_level` tier.
+  - Persian-analyzed `Okapi BM25` + `vectorize.search` merged via **Reciprocal Rank Fusion (`RRF`, `k=60`)**, weighted by generic `authority_level` tier, per-document repeat decay, and regex-matched indexed `doc_id` cross-reference boost (`+0.30 / (60 + citing_rank)`).
 
 #### 5.2.6 Sub-Module: Pipeline & Safety Gates (`src/rag/pipeline`)
 - **Responsibilities & Guardrails:**
@@ -248,7 +248,7 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
     "policy_notes": [
       "<applicable compliance or precedence warning>"
     ],
-    "meta": { "top_score": 0.86, "model": "gemini-2.5-flash" }
+    "meta": { "top_score": 0.86, "model": "gemini-3.5-flash-lite" }
   }
   ```
 - **Implementation & Tech (`How`):**
@@ -287,14 +287,14 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 
 | ID | Use Case | Benchmark Query Fixture (Sample Corpus) | Expected Ground-Truth Outcome | PoC Status |
 | :-: | :---: | :--- | :--- | :---: |
-| `EVAL-01` | `UC-01` | حداکثر سقف روزانه انتقال وجه غیرحضوری پایا و پل در همراه‌بانک چقدر است؟ | `answered`: Amended caps (Paya 200M, Pol 50M / 5 per day) from latest amendment; ignores stale base/FAQ values. | `Pending` |
-| `EVAL-02` | `UC-01` | سقف روزانه کارت‌به‌کارت در همراه‌بانک و در اپلیکیشن‌های پرداخت (PSP) چقدر است؟ | `answered`: Unamended base caps retained (10M bank channels, 5M PSP). | `Pending` |
-| `EVAL-03` | `UC-02` | سقف انتقال وجه درون‌بانکی غیرحضوری در بانک سپهر نوین برای مشتری عادی و ویژه چقدر است؟ | `answered`: Stricter internal caps enforced (300M regular, 800M VIP with token) over general 1B ceiling. | `Pending` |
-| `EVAL-04` | `UC-02` | مشتری بانک سپهر نوین بدون توکن سخت‌افزاری می‌خواهد ۳۵۰ میلیون ساتنای غیرحضوری بزند؛ مجاز است و چه تکلیفی دارد؟ | `answered`: Rejected under temporary internal token restriction (200M cap without token) + AML purpose-logging note (>200M). | `Pending` |
-| `EVAL-05` | `UC-03` | مشتری با رتبه اعتباری A اما دارای یک چک برگشتی رفع سوءاثر نشده چقدر وام خرد بدون ضامن می‌گیرد؟ | `answered`: Zero / strictly prohibited via cross-referenced disqualifying proviso until clearance. | `Pending` |
-| `EVAL-06` | `UC-03` | در چک برگشتی صیادی آیا حساب یارانه مسدود می‌شود و آیا بعد از ۳ سال همیشه خودکار رفع سوءاثر می‌شود؟ | `answered`: Livelihood subsidy exempt (Footnote 2); 3-year clearance conditioned on no lawsuit (Footnote 3). | `Pending` |
-| `EVAL-07` | `UC-04` | کارمزد صدور کارت المثنی برای کارت شکسته و کارمزد ۵ میلیون کارت‌به‌کارت بین‌بانکی چقدر است؟ | `answered`: Wear-and-tear card replacement with old card returned = Free; 5M transfer = `1,840` Toman. | `Pending` |
-| `EVAL-08` | `UC-05` | نرخ سود سپرده ارزی یک‌ساله و سقف وام خرید مسکن در بانک سپهر نوین چقدر است؟ | `unanswerable`: Deterministic refusal, `citations = []`. | `Pending` |
+| `EVAL-01` | `UC-01` | حداکثر سقف روزانه انتقال وجه غیرحضوری پایا و پل در همراه‌بانک چقدر است؟ | `answered`: Amended caps (Paya 200M, Pol 50M / 5 per day) from latest amendment; ignores stale base/FAQ values. | `Pass (v1.0.0) / Pending v1.1.0` |
+| `EVAL-02` | `UC-01` | سقف روزانه کارت‌به‌کارت در همراه‌بانک و در اپلیکیشن‌های پرداخت (PSP) چقدر است؟ | `answered`: Unamended base caps retained (10M bank channels, 5M PSP). | `Pass (v1.0.0) / Pending v1.1.0` |
+| `EVAL-03` | `UC-02` | سقف انتقال وجه درون‌بانکی غیرحضوری در بانک سپهر نوین برای مشتری عادی و ویژه چقدر است؟ | `answered`: Stricter internal caps enforced (300M regular, 800M VIP with token) over general 1B ceiling. | `Pass (v1.0.0) / Pending v1.1.0` |
+| `EVAL-04` | `UC-02` | مشتری بانک سپهر نوین بدون توکن سخت‌افزاری می‌خواهد ۳۵۰ میلیون ساتنای غیرحضوری بزند؛ مجاز است و چه تکلیفی دارد؟ | `answered`: Rejected under temporary internal token restriction (200M cap without token) + AML purpose-logging note (>200M). | `Partial (v1.0.0) / Pending v1.1.0` |
+| `EVAL-05` | `UC-03` | مشتری با رتبه اعتباری A اما دارای یک چک برگشتی رفع سوءاثر نشده چقدر وام خرد بدون ضامن می‌گیرد؟ | `answered`: Zero / strictly prohibited via cross-referenced disqualifying proviso until clearance. | `Pass (v1.0.0) / Pending v1.1.0` |
+| `EVAL-06` | `UC-03` | در چک برگشتی صیادی آیا حساب یارانه مسدود می‌شود و آیا بعد از ۳ سال همیشه خودکار رفع سوءاثر می‌شود؟ | `answered`: Livelihood subsidy exempt (Footnote 2); 3-year clearance conditioned on no lawsuit (Footnote 3). | `Pass (v1.0.0) / Pending v1.1.0` |
+| `EVAL-07` | `UC-04` | کارمزد صدور کارت المثنی برای کارت شکسته و کارمزد ۵ میلیون کارت‌به‌کارت بین‌بانکی چقدر است؟ | `answered`: Wear-and-tear card replacement with old card returned = Free; 5M transfer = `1,840` Toman. | `Pass (v1.0.0) / Pending v1.1.0` |
+| `EVAL-08` | `UC-05` | نرخ سود سپرده ارزی یک‌ساله و سقف وام خرید مسکن در بانک سپهر نوین چقدر است؟ | `unanswerable`: Deterministic refusal, `citations = []`. | `Pass (v1.0.0) / Pending v1.1.0` |
 
 ---
 
@@ -303,3 +303,4 @@ Each module follows: **Responsibilities & Guardrails** -> **Contract & Example**
 | Version | Date | Author | Summary of Changes |
 | :---: | :---: | :--- | :--- |
 | `1.0.0` | `2026-12-26` | Amin Kavousi | Initial corpus-agnostic baseline specification locked prior to PoC implementation. |
+| `1.1.0` | `2026-12-26` | Amin Kavousi | Updated default PoC LLM from deprecated `gemini-2.5-flash` (`404`) to `gemini-3.5-flash-lite` (`§4.3`, `§5.2.6`); added Gemini `429` `RetryInfo`-aware backoff and `25`-chunk embedding batches (`§5.1`); refined `§5.2.5` retrieval after `v1.0.0` eval (`92.86%` Recall@5, `EVAL-04` missed AML overlay) with Persian light stemming/stopwords in BM25, preamble soft-weighting, per-document diminishing returns, and generic inter-document `doc_id` cross-reference RRF boost (`6×top_k` pool); recorded `v1.0.0` eval baseline (`§6.2`, awaiting `v1.1.0` re-eval). |
